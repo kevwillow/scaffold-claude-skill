@@ -7,7 +7,7 @@
     {
       "name": "scaffold-gui",
       "source": "./",
-      "description": "Generate Scaffold tool schemas and presets for CLI tools from --help output, man pages, or docs."
+      "description": "Generate Scaffold tool schemas and presets for CLI tools from the CLI's own source and docs, or from --help output, man pages, or a docs URL."
     }
   ]
 }
