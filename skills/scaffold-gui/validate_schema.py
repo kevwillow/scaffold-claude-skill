@@ -79,7 +79,7 @@ SHELL_METACHAR = frozenset("|;&$`(){}<>!~\x00#\\'\"")
 TOOL_NAME_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_.() -]{0,63}$")
 # scaffold.py _pattern_is_redos_prone: Scaffold refuses these validation regexes.
 REDOS_NESTED_QUANT_RE = re.compile(r"\([^)]*[+*?}]\)+(?:[+*]|\{\d*,)")
-REDOS_ALT_QUANT_RE = re.compile(r"\([^|)]+\|[^)]+\)[+*]")
+REDOS_ALT_QUANT_RE = re.compile(r"\([^|)]+\|[^)]+\)+(?:[+*]|\{\d*,\})")
 # Qt spin boxes are 32-bit; scaffold.py rejects integer bounds past these.
 INT_MIN_SAFE, INT_MAX_SAFE = -2147483647, 2147483646
 
@@ -159,22 +159,25 @@ def _check_default(p, arg, typ, errors):
             errors.append(f"{p}: default {d} is outside min/max")
 
 
-def _check_dependencies(args, scope, errors):
-    """depends_on must name a flag in the same scope, with no cycles.
+def _flag_deps(args):
+    """Map each argument's flag to its depends_on value."""
+    return {a["flag"]: a.get("depends_on") for a in args or []
+            if isinstance(a, dict) and isinstance(a.get("flag"), str) and a["flag"]}
 
-    Same-scope only, like scaffold.py's _check_dependencies, so the schema
-    loads on every Scaffold version.
+
+def _check_dependencies(args, scope, errors, global_args=None):
+    """depends_on must name a flag in this scope, or (for a subcommand) a
+    global flag, with no cycles. Mirrors scaffold.py's _check_dependencies.
     """
-    deps = {}
-    for a in args:
-        if isinstance(a, dict) and isinstance(a.get("flag"), str) and a["flag"]:
-            deps[a["flag"]] = a.get("depends_on")
+    deps = _flag_deps(args)
+    global_flags = _flag_deps(global_args) if global_args is not None else {}
     for flag, dep in deps.items():
         if dep is None or not isinstance(dep, str) or not dep:
             continue  # non-string depends_on is reported per argument
-        if dep not in deps:
+        if dep not in deps and dep not in global_flags:
+            where = "this scope or the global arguments" if global_args is not None else "this scope"
             errors.append(f"{scope}: {flag!r} depends on {dep!r}, which does not "
-                          "exist in this scope")
+                          f"exist in {where}")
             continue
         seen, cur = [flag], dep
         while isinstance(cur, str) and cur in deps:
@@ -188,7 +191,7 @@ def _check_dependencies(args, scope, errors):
             cur = deps[cur]
 
 
-def validate_arguments(args, scope, strict, errors, warnings):
+def validate_arguments(args, scope, strict, errors, warnings, global_args=None):
     """Validate one argument-array scope (top-level, global, or a subcommand)."""
     if not isinstance(args, list):
         errors.append(f"{scope}: 'arguments' must be an array")
@@ -366,7 +369,7 @@ def validate_arguments(args, scope, strict, errors, warnings):
             errors.append(f"{scope}: group {g!r} has only one member (arg[{members[0]}]) "
                           "-- mutual exclusivity needs at least 2")
 
-    _check_dependencies(args, scope, errors)
+    _check_dependencies(args, scope, errors, global_args)
 
     total = len(args)
     for f in ARG_FIELDS:
@@ -494,8 +497,10 @@ def validate(schema, strict):
             if not isinstance(sc.get("arguments"), list):
                 errors.append(f"subcommands[{i}] ({nm!r}): 'arguments' array is required")
             else:
+                top = schema.get("arguments")
                 validate_arguments(sc["arguments"], f"subcommand {nm!r}", strict,
-                                   errors, warnings)
+                                   errors, warnings,
+                                   global_args=top if isinstance(top, list) else [])
 
     return errors, warnings
 

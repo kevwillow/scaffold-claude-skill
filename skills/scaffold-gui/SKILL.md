@@ -201,7 +201,8 @@ The validator checks, as hard **errors**:
 - `examples` is null for `enum` and `password` types (schema.md);
 - `default` matches the type (and `choices`, `min`/`max`); a `password` has no
   default;
-- `depends_on` names a flag in the same scope, with no cycles;
+- `depends_on` names a flag in the same scope (or, from a subcommand, a
+  global flag), with no cycles;
 - `validation` is a regex that compiles and isn't a shape Scaffold refuses;
 - a `group` has at least two members;
 - no duplicate flags within a scope (a flag may repeat across different

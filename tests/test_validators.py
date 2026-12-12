@@ -96,6 +96,18 @@ class SchemaValidatorTests(unittest.TestCase):
     def test_depends_on_self(self):
         self.assertTrue(has(errs(schema([arg(depends_on="--opt")])), "circular"))
 
+    def test_depends_on_global_from_subcommand(self):
+        # scaffold.py wires a subcommand argument to a global parent
+        sub = {"name": "run", "description": "d",
+               "arguments": [arg(name="B", flag="--b", depends_on="--a")]}
+        s = schema([arg(name="A", flag="--a")], subs=[sub])
+        self.assertFalse(has(errs(s), "depends on"))
+
+    def test_depends_on_subcommand_missing_everywhere(self):
+        sub = {"name": "run", "description": "d",
+               "arguments": [arg(name="B", flag="--b", depends_on="--nope")]}
+        self.assertTrue(has(errs(schema([arg(name="A", flag="--a")], subs=[sub])), "depends on"))
+
     def test_depends_on_valid(self):
         s = schema([arg(name="A", flag="--a"), arg(name="B", flag="--b", depends_on="--a")])
         self.assertEqual(errs(s), [])
@@ -128,6 +140,11 @@ class SchemaValidatorTests(unittest.TestCase):
     def test_validation_redos_pattern_rejected(self):
         # scaffold.py rejects these at load time (_pattern_is_redos_prone)
         self.assertTrue(has(errs(schema([arg(validation="^(a+)+$")])), "validation"))
+
+    def test_validation_redos_alternation_shapes_rejected(self):
+        # scaffold.py also flags repeated alternations via {n,} and extra parens
+        for pat in ("^(a|a){2,}$", "^((a|a))+$"):
+            self.assertTrue(has(errs(schema([arg(validation=pat)])), "validation"), pat)
 
     def test_choices_items_must_be_strings(self):
         a = arg(type="enum", choices=["a", 1])
