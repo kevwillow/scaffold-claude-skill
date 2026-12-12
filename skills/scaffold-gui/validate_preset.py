@@ -1,44 +1,51 @@
 #!/usr/bin/env python3
 """Validator for Scaffold presets (``_format == "scaffold_preset"``).
 
-Standard library only (``json``). No third-party dependencies, no network.
+Python standard library only. No third-party dependencies, no network.
 
 A preset is a saved form configuration: a flat JSON object mapping argument
 flags to values. Almost every rule is a *cross-check against the tool schema*
 the preset was made for, so this validator REQUIRES both files:
 
-    python validate_preset.py <preset.json> --schema <tool_schema.json> [--strict]
+    python3 validate_preset.py <preset.json> --schema <tool_schema.json> [--strict]
+    (on Windows: py -3 validate_preset.py ...)
 
-Grounded in the files bundled alongside this script:
+Grounded in the files bundled alongside this script, and in how scaffold.py
+loads a preset (validate_preset, apply_values):
   * ``schema.md``         -- the preset contract scaffold.py loads (validity).
   * ``PRESET_PROMPT.txt`` -- the generation prompt (completeness contract).
   * the referenced tool schema -- source of flags, scopes, types, choices,
-    min/max, mutual-exclusivity groups, and depends_on chains.
+    min/max, mutual-exclusivity groups, and depends_on chains. It is checked
+    with validate_schema.py first; a broken schema makes every other check moot.
 
 Exit codes:
     0  valid   (zero errors)
-    1  invalid (one or more errors), or a usage / parse error.
+    1  invalid (one or more errors, or a file can't be read or parsed)
+    2  usage error (bad command line)
 
 Two modes
 ---------
-DEFAULT mode enforces schema.md *load-time validity*. Per schema.md's Preset
-Files table, every ``_``-prefixed meta key is optional, and schema.md states an
-absent ``_tool`` is "treated as unknown and silently allowed" (legacy presets).
-So a preset carrying only ``_format`` + flag keys is valid -- the missing meta
-keys are reported as WARNINGS. This is why the real presets/ files validate
-cleanly in default mode.
+DEFAULT mode enforces *load-time validity*: what Scaffold needs to load the
+preset and apply every value. Meta keys are optional (a missing ``_format``
+makes Scaffold ask "Load anyway?", a missing ``_tool`` is allowed for legacy
+presets) and are reported as WARNINGS. The presets that ship with Scaffold
+(scaffold_data/default_presets/ in the Scaffold repo) validate in default mode.
 
---strict mode additionally requires the meta keys PRESET_PROMPT.txt says to
-"always include" (``_tool``, ``_schema_hash``, ``_subcommand``, ``_description``)
-and is the mode to run on freshly *generated* presets.
+--strict mode adds the PRESET_PROMPT.txt generation contract: the meta keys it
+says to "always include", an integer count for repeatable booleans, and an
+explicit ``_subcommand`` whenever subcommand flags are set. Run it on freshly
+*generated* presets.
 
-In BOTH modes, when a meta key or flag value IS present it is fully
-cross-checked against the schema (``_tool`` must match, enum values must be in
-choices, etc.) -- these are validity rules, not completeness preferences.
+In BOTH modes, a flag key or value that IS present is fully cross-checked
+against the schema (it must exist at the right scope, enum values must be in
+choices, and so on): a wrong one is silently ignored or mis-set on load.
 """
 
-import json
+import argparse
+import shlex
 import sys
+
+import validate_schema
 
 KNOWN_META = {
     "_format", "_tool", "_schema_hash", "_subcommand", "_description",
@@ -46,44 +53,38 @@ KNOWN_META = {
 }
 # PRESET_PROMPT.txt: "always include these" meta keys (generation contract).
 ALWAYS_META = ("_format", "_tool", "_schema_hash", "_subcommand", "_description")
+# scaffold.py PRESET_META_KEY_TYPES. None counts as absent there.
+META_TYPES = {
+    "_format": (str,), "_tool": (str,), "_subcommand": (str,), "_schema_hash": (str,),
+    "_elevated": (bool,), "_extra_flags": (str,), "_description": (str,),
+}
 
 
 def _is_number(v):
     return isinstance(v, (int, float)) and not isinstance(v, bool)
 
 
-def _load_json(path, dup_sink):
-    def hook(pairs):
-        d = {}
-        for k, v in pairs:
-            if k in d:
-                dup_sink.append(k)
-            d[k] = v
-        return d
-
-    with open(path, "r", encoding="utf-8") as fh:
-        return json.loads(fh.read(), object_pairs_hook=hook)
-
-
 def build_schema_index(schema):
-    """scope -> {flag_or_short -> argdef}.  Global scope is the empty string.
+    """Map every preset key Scaffold understands to its argument.
 
-    Returns (index, subcommand_names). flag takes precedence over short_flag.
+    Scaffold keys a global flag by its bare "flag" and a subcommand flag by
+    "<subcommand>:<flag>" (scaffold.py serialize_values). Keys are matched
+    exactly, so flags and subcommand names that contain ':' work. short_flag is
+    never a key. Returns (index, short_index, subcommand_names) where index maps
+    key -> (scope, argdef) and short_index maps a would-be short_flag key to
+    the key Scaffold expects instead.
     """
-    index = {"": {}}
-    subnames = []
+    index, short_index, subnames = {}, {}, []
 
     def add_args(scope, args):
-        bucket = index.setdefault(scope, {})
-        for arg in args or []:
-            if not isinstance(arg, dict):
+        prefix = f"{scope}:" if scope else ""
+        for arg in args if isinstance(args, list) else []:
+            if not isinstance(arg, dict) or not isinstance(arg.get("flag"), str):
                 continue
-            flag = arg.get("flag")
-            if isinstance(flag, str) and flag:
-                bucket[flag] = arg
+            index[prefix + arg["flag"]] = (scope, arg)
             sf = arg.get("short_flag")
-            if isinstance(sf, str) and sf and sf not in bucket:
-                bucket[sf] = arg
+            if isinstance(sf, str) and sf:
+                short_index[prefix + sf] = prefix + arg["flag"]
 
     add_args("", schema.get("arguments"))
     subs = schema.get("subcommands")
@@ -92,144 +93,165 @@ def build_schema_index(schema):
             if isinstance(sc, dict) and isinstance(sc.get("name"), str):
                 subnames.append(sc["name"])
                 add_args(sc["name"], sc.get("arguments"))
-    return index, subnames
+    return index, short_index, subnames
+
+
+def _is_active(argdef, value):
+    """True if Scaffold would show this value as set (scaffold.py _is_field_active).
+
+    false, a repeat count of 0, "" / whitespace and [] all leave the field empty.
+    """
+    if value is None or value is False:
+        return False
+    if argdef.get("type") == "boolean" and _is_number(value):
+        return value > 0
+    if isinstance(value, str):
+        return bool(value.strip())
+    if isinstance(value, list):
+        return bool(value)
+    return True
 
 
 def validate_meta(preset, schema, strict, errors, warnings):
-    # _format
-    if preset.get("_format") != "scaffold_preset":
-        errors.append(
-            f'_format must be "scaffold_preset" (got {preset.get("_format")!r})'
-        )
+    def strict_rule(msg):
+        (errors if strict else warnings).append(("[strict] " if strict else "") + msg)
 
-    # _tool
-    schema_tool = schema.get("tool")
-    if "_tool" in preset:
-        if preset["_tool"] != schema_tool:
-            errors.append(
-                f'_tool {preset["_tool"]!r} does not match the schema\'s tool '
-                f"field {schema_tool!r}"
-            )
-    else:
-        msg = "_tool is absent (PRESET_PROMPT.txt says always include it)"
-        (errors if strict else warnings).append(msg)
+    if preset.get("_format") is None:
+        strict_rule('_format is absent; Scaffold asks "Load anyway?" before loading it')
+    elif preset["_format"] != "scaffold_preset":
+        errors.append(f'_format must be "scaffold_preset" (got {preset["_format"]!r})')
 
-    # strict-only "always include" meta keys (_format/_tool handled above).
-    for mk in ("_schema_hash", "_subcommand", "_description"):
+    for mk in ALWAYS_META[1:]:
         if mk not in preset:
-            msg = f"{mk} is absent (PRESET_PROMPT.txt says always include it)"
-            (errors if strict else warnings).append(msg)
+            strict_rule(f"{mk} is absent (PRESET_PROMPT.txt says always include it)")
 
-    # typed meta keys, checked whenever present.
-    if "_schema_hash" in preset and not isinstance(preset["_schema_hash"], str):
-        errors.append("_schema_hash must be a string")
-    if "_description" in preset and not isinstance(preset["_description"], str):
-        errors.append("_description must be a string")
-    if "_elevated" in preset and not isinstance(preset["_elevated"], bool):
-        errors.append("_elevated must be a boolean")
-    if "_extra_flags" in preset and not isinstance(preset["_extra_flags"], str):
-        errors.append("_extra_flags must be a string")
+    for mk, types in META_TYPES.items():
+        v = preset.get(mk)
+        if v is not None and not isinstance(v, types):
+            errors.append(f"{mk} must be a {types[0].__name__}, got {type(v).__name__}")
+
+    tool = preset.get("_tool")
+    if isinstance(tool, str) and tool != schema.get("tool"):
+        errors.append(f"_tool {tool!r} does not match the schema's tool field "
+                      f"{schema.get('tool')!r}")
+
+    if "_extra_flags" in preset and strict:
+        warnings.append("_extra_flags is set; PRESET_PROMPT.txt says to omit it unless "
+                        "the user asked for flags the schema doesn't have")
 
     for k in preset:
-        if k.startswith("__global__:"):
-            continue  # rejected as a flag-scope error in validate_flags
-        if k.startswith("_") and k not in KNOWN_META:
+        if k.startswith("_") and ":" not in k and k not in KNOWN_META:
             warnings.append(f"unknown meta key {k!r} (not defined in schema.md)")
 
 
-def validate_subcommand_meta(preset, subnames, has_subs, errors):
-    sub = preset.get("_subcommand", None)
-    if sub is None:
+def _check_extra_flags(preset, index, errors):
+    """A password flag must not ride in through _extra_flags either."""
+    text = preset.get("_extra_flags")
+    if not isinstance(text, str) or not text.strip():
         return
-    if not has_subs:
-        errors.append(
-            f"_subcommand is {sub!r} but the schema declares no subcommands"
-        )
-    elif sub not in subnames:
-        errors.append(
-            f"_subcommand {sub!r} is not a real subcommand "
-            f"(schema has: {', '.join(subnames) or 'none'})"
-        )
+    secret = set()
+    for _scope, argdef in index.values():
+        if argdef.get("type") == "password":
+            for f in (argdef.get("flag"), argdef.get("short_flag")):
+                if isinstance(f, str) and f:
+                    secret.add(f)
+    try:
+        tokens = shlex.split(text)
+    except ValueError:
+        errors.append("_extra_flags does not parse (unbalanced quotes); Scaffold "
+                      "won't run the command")
+        return
+    for tok in tokens:
+        flag = tok.split("=", 1)[0]
+        if flag in secret:
+            errors.append(f"_extra_flags sets the password flag {flag!r} -- secrets "
+                          "must NEVER be stored in presets")
+            return
 
 
-def validate_flags(preset, schema, index, subnames, errors, warnings):
-    has_subs = bool(subnames)
-    # Collected per set flag: (key, scope, canonical_flag, argdef, value)
-    resolved = []
+def validate_flags(preset, index, short_index, subnames, strict, errors, warnings):
+    sub = preset.get("_subcommand")
+    if sub is not None and isinstance(sub, str):
+        if not subnames:
+            errors.append(f"_subcommand is {sub!r} but the schema declares no subcommands")
+        elif sub not in subnames:
+            errors.append(f"_subcommand {sub!r} is not a real subcommand "
+                          f"(schema has: {', '.join(subnames)})")
+    # With subcommands, Scaffold selects _subcommand, or the first one if it's null.
+    selected = sub if isinstance(sub, str) else (subnames[0] if subnames else None)
 
+    resolved = []  # (key, scope, argdef, value) for flags that are set
     for key, value in preset.items():
         if key.startswith("__global__:"):
-            errors.append(
-                f"key {key!r} uses the internal '__global__:' prefix -- global "
-                "flags must use the bare flag name (e.g. \"--verbose\")"
-            )
+            errors.append(f"key {key!r} uses the internal '__global__:' prefix -- global "
+                          "flags must use the bare flag name (e.g. \"--verbose\")")
+            continue
+        if key.startswith("_") and ":" not in key:
+            continue  # meta key
+
+        if key not in index:
+            if key in short_index:
+                errors.append(f"key {key!r} is a short_flag; Scaffold only reads the "
+                              f"'flag' form, so use {short_index[key]!r}")
+            else:
+                scope = next((s for s in sorted(subnames, key=len, reverse=True)
+                              if key.startswith(s + ":")), None)
+                where = f"subcommand {scope!r}" if scope else "the schema's global flags"
+                errors.append(f"key {key!r} does not exist in {where}")
             continue
 
-        if key.startswith("_"):
-            continue  # meta handled elsewhere
-
-        if ":" in key:
-            scope, _, flag = key.partition(":")
+        scope, argdef = index[key]
+        if scope and scope != selected:
+            errors.append(f"key {key!r} belongs to subcommand {scope!r}, but the preset "
+                          f"selects {selected!r}; Scaffold only runs the selected "
+                          "subcommand's flags, so this value has no effect "
+                          f"(set \"_subcommand\": {scope!r})")
+        elif scope and sub is None and strict:
+            errors.append(f"[strict] key {key!r} is a subcommand flag but _subcommand "
+                          f"is null -- set \"_subcommand\": {scope!r}")
+        _check_value(key, argdef, value, strict, errors)
+        if _is_active(argdef, value):
+            resolved.append((key, scope, argdef, value))
         else:
-            scope, flag = "", key
+            warnings.append(f"key {key!r} is set to an inactive value ({value!r}); omit "
+                            "flags you don't want set")
 
-        # Resolve scope.
-        if scope == "":
-            bucket = index.get("", {})
-        elif scope in index:
-            bucket = index[scope]
-        else:
-            errors.append(
-                f"key {key!r}: subcommand scope {scope!r} is not a real "
-                f"subcommand (schema has: {', '.join(subnames) or 'none'})"
-            )
-            continue
-
-        argdef = bucket.get(flag)
-        if argdef is None:
-            where = "global scope" if scope == "" else f"subcommand {scope!r}"
-            errors.append(f"key {key!r}: flag {flag!r} does not exist in the schema ({where})")
-            continue
-
-        resolved.append((key, scope, argdef.get("flag", flag), argdef, value))
-        _check_value(key, argdef, value, errors)
-
+    if not resolved:
+        warnings.append("the preset sets no flag")
     _check_groups(resolved, errors)
-    _check_depends_on(resolved, index, errors)
+    _check_depends_on(resolved, errors)
 
 
-def _check_value(key, argdef, value, errors):
+def _check_value(key, argdef, value, strict, errors):
     t = argdef.get("type")
-    choices = argdef.get("choices")
+    choices = argdef.get("choices") if isinstance(argdef.get("choices"), list) else []
 
     if t == "password":
-        errors.append(
-            f"key {key!r}: type is 'password' -- secrets must NEVER be stored "
-            "in presets (PRESET_PROMPT.txt)"
-        )
+        errors.append(f"key {key!r}: type is 'password' -- secrets must NEVER be stored "
+                      "in presets (PRESET_PROMPT.txt)")
         return
+    if value is None:
+        return  # Scaffold treats null as "use the schema default"
 
     if t == "enum":
-        if not isinstance(choices, list) or value not in choices:
-            errors.append(
-                f"key {key!r}: value {value!r} is not one of the enum choices "
-                f"{choices!r}"
-            )
+        if not isinstance(value, str) or value not in choices:
+            errors.append(f"key {key!r}: value {value!r} is not one of the enum choices "
+                          f"{choices!r}")
     elif t == "multi_enum":
         if not isinstance(value, list):
             errors.append(f"key {key!r}: multi_enum value must be a JSON array")
-        elif not isinstance(choices, list) or any(v not in choices for v in value):
-            errors.append(
-                f"key {key!r}: value {value!r} contains items not in the choices "
-                f"{choices!r}"
-            )
+        elif any(not isinstance(v, str) or v not in choices for v in value):
+            errors.append(f"key {key!r}: value {value!r} contains items not in the choices "
+                          f"{choices!r}")
     elif t == "boolean":
         if argdef.get("repeatable"):
-            if not isinstance(value, int) or isinstance(value, bool):
-                errors.append(
-                    f"key {key!r}: repeatable boolean must use an integer count "
-                    f"(e.g. 3), not {value!r}"
-                )
+            if isinstance(value, bool):
+                if strict and value:
+                    errors.append(f"[strict] key {key!r}: repeatable boolean should use an "
+                                  "integer count (e.g. 3), not true")
+            elif not isinstance(value, int) or value < 0:
+                errors.append(f"key {key!r}: repeatable boolean must be a count of 0 or "
+                              f"more, got {value!r}")
         elif not isinstance(value, bool):
             errors.append(f"key {key!r}: boolean value must be true/false, got {value!r}")
     elif t == "integer":
@@ -245,7 +267,6 @@ def _check_value(key, argdef, value, errors):
     elif t in ("string", "text", "file", "directory"):
         if not isinstance(value, str):
             errors.append(f"key {key!r}: {t} value must be a string, got {value!r}")
-    # Unknown types are a schema problem, caught by validate_schema.py, not here.
 
 
 def _check_range(key, argdef, value, errors):
@@ -258,116 +279,78 @@ def _check_range(key, argdef, value, errors):
 
 def _check_groups(resolved, errors):
     seen = {}  # (scope, group) -> first key
-    for key, scope, _flag, argdef, _value in resolved:
+    for key, scope, argdef, _value in resolved:
         grp = argdef.get("group")
-        if not grp:
+        if not isinstance(grp, str) or not grp:
             continue
         sig = (scope, grp)
         if sig in seen:
-            errors.append(
-                f"mutual-exclusivity group {grp!r}: both {seen[sig]!r} and "
-                f"{key!r} are set -- only one flag per group may be active"
-            )
+            errors.append(f"mutual-exclusivity group {grp!r}: both {seen[sig]!r} and "
+                          f"{key!r} are set -- only one flag per group may be active")
         else:
             seen[sig] = key
 
 
-def _check_depends_on(resolved, index, errors):
-    # Active canonical flag identifiers per scope (flag + short_flag).
+def _check_depends_on(resolved, errors):
+    # Active flags per scope. Scaffold looks for the parent in the same scope
+    # first, then in the global scope (scaffold.py _apply_dependencies).
     active = {}
-    for _key, scope, _flag, argdef, _value in resolved:
-        s = active.setdefault(scope, set())
-        if isinstance(argdef.get("flag"), str):
-            s.add(argdef["flag"])
-        if isinstance(argdef.get("short_flag"), str):
-            s.add(argdef["short_flag"])
-
-    for key, scope, _flag, argdef, _value in resolved:
+    for _key, scope, argdef, _value in resolved:
+        active.setdefault(scope, set()).add(argdef.get("flag"))
+    for key, scope, argdef, _value in resolved:
         parent = argdef.get("depends_on")
-        if not parent:
+        if not isinstance(parent, str) or not parent:
             continue
         if parent in active.get(scope, set()) or parent in active.get("", set()):
             continue
-        errors.append(
-            f"key {key!r}: depends_on {parent!r} is not satisfied -- the parent "
-            f"flag must also be set in the preset"
-        )
+        errors.append(f"key {key!r}: depends_on {parent!r} is not satisfied -- the parent "
+                      "flag must also be set (to an active value) in the preset")
 
 
 def validate(preset, schema, strict):
     errors, warnings = [], []
-    index, subnames = build_schema_index(schema)
-
+    index, short_index, subnames = build_schema_index(schema)
     validate_meta(preset, schema, strict, errors, warnings)
-    validate_subcommand_meta(preset, subnames, bool(subnames), errors)
-    validate_flags(preset, schema, index, subnames, errors, warnings)
+    validate_flags(preset, index, short_index, subnames, strict, errors, warnings)
+    _check_extra_flags(preset, index, errors)
     return errors, warnings
 
 
 def main(argv):
-    rest = argv[1:]
-    strict = "--strict" in rest
-    rest = [a for a in rest if a != "--strict"]
+    ap = argparse.ArgumentParser(prog="validate_preset.py",
+                                 description="Validate a Scaffold preset against its schema.")
+    ap.add_argument("preset", help="path to the preset .json file")
+    ap.add_argument("--schema", required=True, help="path to the tool schema the preset is for")
+    ap.add_argument("--strict", action="store_true",
+                    help="also enforce the PRESET_PROMPT.txt generation contract")
+    opts = ap.parse_args(argv[1:])  # unknown options exit with status 2
 
-    schema_path = None
-    if "--schema" in rest:
-        i = rest.index("--schema")
-        if i + 1 < len(rest):
-            schema_path = rest[i + 1]
-            del rest[i:i + 2]
+    header = (f"VALIDATING: {opts.preset}  (schema: {opts.schema}, mode: "
+              f"{'strict' if opts.strict else 'default'})")
+    report = validate_schema.report
 
-    if len(rest) != 1 or not schema_path:
-        print(
-            "usage: python validate_preset.py <preset.json> --schema "
-            "<tool_schema.json> [--strict]",
-            file=sys.stderr,
-        )
-        return 1
-
-    preset_path = rest[0]
-
-    schema_dups, preset_dups = [], []
     try:
-        schema = _load_json(schema_path, schema_dups)
-    except (OSError, json.JSONDecodeError) as exc:
-        print(f"cannot load schema {schema_path}: {exc}", file=sys.stderr)
-        return 1
-    if not isinstance(schema, dict):
-        print(f"schema {schema_path} is not a JSON object", file=sys.stderr)
-        return 1
+        schema, schema_dups = validate_schema.load_json(opts.schema)
+    except ValueError as exc:
+        return report(header, [f"schema {opts.schema}: {exc}"], [])
+    schema_errors, _ = validate_schema.validate(schema, strict=False)
+    if schema_dups:
+        schema_errors.insert(0, "duplicate JSON keys: " + ", ".join(sorted(set(schema_dups))))
+    if schema_errors:
+        return report(header, [f"schema {opts.schema} is invalid (run validate_schema.py "
+                               f"on it first): {e}" for e in schema_errors], [])
 
-    print(f"VALIDATING: {preset_path}  (schema: {schema_path}, mode: "
-          f"{'strict' if strict else 'default'})")
     try:
-        preset = _load_json(preset_path, preset_dups)
-    except OSError as exc:
-        print(f"cannot read {preset_path}: {exc}", file=sys.stderr)
-        return 1
-    except json.JSONDecodeError as exc:
-        print("-" * 60)
-        print(f"RESULT: INVALID -- not valid JSON: {exc}")
-        return 1
-
+        preset, preset_dups = validate_schema.load_json(opts.preset)
+    except ValueError as exc:
+        return report(header, [str(exc)], [])
     if not isinstance(preset, dict):
-        print("-" * 60)
-        print("RESULT: INVALID -- top-level preset must be a JSON object")
-        return 1
+        return report(header, ["top-level preset must be a JSON object"], [])
 
-    errors, warnings = validate(preset, schema, strict)
+    errors, warnings = validate(preset, schema, opts.strict)
     if preset_dups:
         errors.insert(0, f"duplicate keys in preset: {', '.join(sorted(set(preset_dups)))}")
-
-    print("-" * 60)
-    print(f"ERRORS ({len(errors)}):")
-    for e in errors:
-        print(f"  - {e}")
-    print(f"WARNINGS ({len(warnings)}):")
-    for w in warnings:
-        print(f"  - {w}")
-    print("-" * 60)
-    verdict = "VALID" if not errors else "INVALID"
-    print(f"RESULT: {verdict}  ({len(errors)} errors, {len(warnings)} warnings)")
-    return 0 if not errors else 1
+    return report(header, errors, warnings)
 
 
 if __name__ == "__main__":
