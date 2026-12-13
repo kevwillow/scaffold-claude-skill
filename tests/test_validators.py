@@ -146,6 +146,13 @@ class SchemaValidatorTests(unittest.TestCase):
         for pat in ("^(a|a){2,}$", "^((a|a))+$"):
             self.assertTrue(has(errs(schema([arg(validation=pat)])), "validation"), pat)
 
+    def test_validation_disjoint_alternation_accepted(self):
+        # Only overlapping branches are exponential; a hostname label is fine.
+        for pat in ("^([a-z]|-){1,63}$", "^([a-z]|-)+$", "^(cat|dog)+$"):
+            self.assertFalse(has(errs(schema([arg(validation=pat)])), "validation"), pat)
+        for pat in ("^([a-z]|a)+$", "^(a?b|b)+$", r"^(\d|\w){1,40}$"):
+            self.assertTrue(has(errs(schema([arg(validation=pat)])), "validation"), pat)
+
     def test_validation_redos_shapes_from_second_review(self):
         # scaffold.py flags these too: each grows exponentially (measured)
         for pat in ("^((a)+)+$", "^((ab)+)+$", "^(a|a){1,30}$", "^(a|a){20}$", "^(a|aa){1,50}$"):
