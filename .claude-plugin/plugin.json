@@ -1,7 +1,7 @@
 {
   "name": "scaffold-gui",
   "version": "1.0.0",
-  "description": "Generate Scaffold tool schemas and presets for CLI tools from --help output, man pages, or docs. Bundles the canonical conversion prompts and stdlib-only validators.",
+  "description": "Generate Scaffold tool schemas and presets for CLI tools from the CLI's own source and docs, or from --help output, man pages, or a docs URL. Bundles the canonical conversion prompts and stdlib-only validators.",
   "author": {
     "name": "kevwillow"
   }

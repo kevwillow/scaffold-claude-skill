@@ -13,9 +13,11 @@ you copy into `~/.claude/skills/`.
 
 Two capabilities, each driven by a canonical prompt bundled in the skill:
 
-1. **Schema generation** — turn a CLI tool's documentation (`--help` output, a man
-   page, or a docs URL) into a valid Scaffold tool schema (`_format:
-   "scaffold_schema"`), then auto-validate it before writing `<binary>.json`.
+1. **Schema generation** — turn a CLI tool's documentation into a valid Scaffold
+   tool schema (`_format: "scaffold_schema"`), then auto-validate it before
+   writing `<binary>.json`. Run inside the CLI's own repo, it reads the
+   argument-parser source and docs; otherwise it works from pasted `--help`
+   output, a man page, or a docs URL.
 2. **Preset generation** — given an *existing* tool schema plus a natural-language
    description, produce one or more saved form configurations (`_format:
    "scaffold_preset"`), each cross-checked against the schema, then written as
@@ -35,8 +37,8 @@ Scaffold's application code.
 | `SCHEMA_PROMPT.txt` | Canonical CLI→schema conversion prompt (applied verbatim). |
 | `PRESET_PROMPT.txt` | Canonical preset-generation prompt (applied verbatim). |
 | `schema.md` | The Scaffold JSON schema specification (the rules). |
-| `validate_schema.py` | Stdlib-only schema validator (`python` 3, `json` only). |
-| `validate_preset.py` | Stdlib-only preset validator (cross-checks against a schema). |
+| `validate_schema.py` | Schema validator (Python 3 standard library only). |
+| `validate_preset.py` | Preset validator (standard library only; cross-checks against a schema). |
 
 > **Mirrored content.** `SCHEMA_PROMPT.txt`, `PRESET_PROMPT.txt`, and `schema.md`
 > are mirrored byte-for-byte from the **canonical Scaffold repository**, which is
@@ -52,8 +54,9 @@ formats.
 ## Prerequisites
 
 - **Claude Code** (recent version with skills/plugins support).
-- **Python 3.10+** on your `PATH` — the validators run with the standard library
-  only (no `pip install`, no third-party packages, no network access).
+- **Python 3.10+** on your `PATH` (`python3`; on Windows, `py -3`) — the
+  validators use the standard library only (no `pip install`, no third-party
+  packages) and never touch the network.
 - To actually *use* the generated files, the **Scaffold** desktop app. Generating
   and validating schemas/presets here needs only Claude Code + Python.
 
@@ -88,15 +91,20 @@ directory.
 
 ```bash
 git clone https://github.com/kevwillow/scaffold-claude-skill.git
-cp -r scaffold-claude-skill/skills/scaffold-gui ~/.claude/skills/scaffold-gui
+mkdir -p ~/.claude/skills
+cp -r scaffold-claude-skill/skills/scaffold-gui ~/.claude/skills/
 ```
 
 **Windows (PowerShell):**
 
 ```powershell
 git clone https://github.com/kevwillow/scaffold-claude-skill.git
-Copy-Item -Recurse scaffold-claude-skill\skills\scaffold-gui $HOME\.claude\skills\scaffold-gui
+New-Item -ItemType Directory -Force "$HOME\.claude\skills" | Out-Null
+Copy-Item -Recurse -Force scaffold-claude-skill\skills\scaffold-gui "$HOME\.claude\skills\"
 ```
+
+Copying into the parent `skills` folder means a second copy (to update) replaces
+the files instead of nesting a `scaffold-gui` folder inside the old one.
 
 Claude Code discovers personal skills at `~/.claude/skills/<name>/SKILL.md`. If
 the `~/.claude/skills/` directory did not exist when Claude Code started, restart
@@ -128,8 +136,8 @@ then consumes the JSON and renders the form.
 - This **skill installed** via either path above (plugin marketplace or manual
   clone), plus **Python 3.10+** for the validators.
 
-Generation, validation, and Scaffold itself are all local — nothing here needs the
-network.
+Validation and Scaffold itself run offline. Generation runs in Claude Code, which
+talks to the model, and docs-URL mode fetches that one page.
 
 ### 2. Generate a schema for your tool
 
@@ -167,12 +175,10 @@ depends on how Scaffold runs:
 | Installed app — Linux | `~/.local/share/Scaffold/tools/` |
 | From source / portable build | the `tools/` folder next to `scaffold.py` |
 
-The bundled schemas in that folder are read-only; your own go in the same writable
-user `tools/` folder. The filename convention is `<binary>.json`, but Scaffold
+The schemas that ship with Scaffold live inside the app and are read-only; yours
+go in the folder above. The filename convention is `<binary>.json`, but Scaffold
 reads the `tool`/`binary` fields *inside* the file, so any `.json` name works.
-Reopen Scaffold (or its tool picker) and `greet` appears in the list. *(Grounded in
-`scaffold.py`'s `_tools_dir()` / `ToolPicker.scan()` and the "User data" section of
-Scaffold's README.)*
+Reopen Scaffold (or its tool picker) and `greet` appears in the list.
 
 ### 4. Generate presets for your tool
 
@@ -193,14 +199,21 @@ lowercase-underscore filename (e.g. `shout_hello.json`). Presets live under the
 where `<tool>` is the schema's `tool` field (here `greet`) — for example
 `%APPDATA%\Scaffold\presets\greet\shout_hello.json` (installed, Windows) or
 `presets/greet/shout_hello.json` next to `scaffold.py` (source mode). Scaffold's
-preset picker lists every `.json` in that tool's folder. *(Grounded in
-`scaffold.py`'s `_presets_dir()`.)*
+preset picker lists every `.json` in that tool's folder.
 
 ### 5. Order & offline
 
 Generate the **schema first, then any presets** — a preset is meaningless without
-its schema. None of these steps — generation, validation, or Scaffold rendering and
-running the command — requires internet access.
+its schema. Validating the files and running them in Scaffold need no internet
+access; only the generation step talks to the model.
+
+## Tests
+
+The validators have a standard-library test suite:
+
+```bash
+python3 -m unittest discover -s tests     # Windows: py -3 -m unittest discover -s tests
+```
 
 ## License
 
