@@ -78,8 +78,9 @@ TOP_LEVEL_KEYS = {
 SHELL_METACHAR = frozenset("|;&$`(){}<>!~\x00#\\'\"")
 TOOL_NAME_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_.() -]{0,63}$")
 # scaffold.py _pattern_is_redos_prone: Scaffold refuses these validation regexes.
-REDOS_NESTED_QUANT_RE = re.compile(r"\([^)]*[+*?}]\)+(?:[+*]|\{\d*,)")
-REDOS_ALT_QUANT_RE = re.compile(r"\([^|)]+\|[^)]+\)+(?:[+*]|\{\d*,\})")
+REDOS_NESTED_QUANT_RE = re.compile(r"\((?:[^()]|\([^()]*\))*[+*?}]\)+(?:[+*]|\{\d*,)")
+REDOS_ALT_QUANT_RE = re.compile(
+    r"\([^|)]+\|[^)]+\)+(?:[+*]|\{\d*,(?:[2-9]\d|\d{3,})?\}|\{(?:[2-9]\d|\d{3,})\})")
 # Qt spin boxes are 32-bit; scaffold.py rejects integer bounds past these.
 INT_MIN_SAFE, INT_MAX_SAFE = -2147483647, 2147483646
 
@@ -386,7 +387,8 @@ def validate_arguments(args, scope, strict, errors, warnings, global_args=None):
 def _check_binary(binary, errors):
     if not isinstance(binary, str) or not binary.strip():
         return  # reported as a missing/empty top-level string
-    bad = sorted(set(binary) & (SHELL_METACHAR - {"\\"}))
+    # scaffold.py also refuses % and ^ in a binary (cmd.exe expands/eats them)
+    bad = sorted(set(binary) & ((SHELL_METACHAR | {"%", "^"}) - {"\\"}))
     if bad:
         errors.append(f"'binary' contains shell metacharacters: {' '.join(bad)}")
     if any(c.isspace() for c in binary):

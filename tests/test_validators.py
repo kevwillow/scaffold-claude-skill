@@ -146,6 +146,18 @@ class SchemaValidatorTests(unittest.TestCase):
         for pat in ("^(a|a){2,}$", "^((a|a))+$"):
             self.assertTrue(has(errs(schema([arg(validation=pat)])), "validation"), pat)
 
+    def test_validation_redos_shapes_from_second_review(self):
+        # scaffold.py flags these too: each grows exponentially (measured)
+        for pat in ("^((a)+)+$", "^((ab)+)+$", "^(a|a){1,30}$", "^(a|a){20}$", "^(a|aa){1,50}$"):
+            self.assertTrue(has(errs(schema([arg(validation=pat)])), "validation"), pat)
+        for pat in ("^(a+a)+$", "^(a|a){1,9}$", r"^(\d{1,3}\.){3}\d{1,3}$"):
+            self.assertFalse(has(errs(schema([arg(validation=pat)])), "validation"), pat)
+
+    def test_binary_rejects_percent_and_caret(self):
+        # cmd.exe expands %VAR% and eats ^ in a batch file's path
+        for b in ("C:/tools/a%OS%b/t.bat", "C:/tools/c^d/t.bat", "tool%X%"):
+            self.assertTrue(has(errs(schema([arg()], binary=b)), "binary"), b)
+
     def test_choices_items_must_be_strings(self):
         a = arg(type="enum", choices=["a", 1])
         self.assertTrue(has(errs(schema([a])), "choices"))
