@@ -154,12 +154,18 @@ def _check_extra_flags(preset, index, errors):
     text = preset.get("_extra_flags")
     if not isinstance(text, str) or not text.strip():
         return
-    secret = set()
+    secret = set()     # flags that take a password
+    attached = set()   # ...of which a value can be glued on: -psecret
     for _scope, argdef in index.values():
         if argdef.get("type") == "password":
             for f in (argdef.get("flag"), argdef.get("short_flag")):
                 if isinstance(f, str) and f:
                     secret.add(f)
+                    # A one-letter short flag takes its value glued on
+                    # (getopt), as does any flag with separator "none".
+                    if (len(f) == 2 and f[0] == "-" and f[1] != "-") \
+                            or argdef.get("separator") == "none":
+                        attached.add(f)
     try:
         tokens = shlex.split(text)
     except ValueError:
@@ -168,9 +174,10 @@ def _check_extra_flags(preset, index, errors):
         return
     for tok in tokens:
         flag = tok.split("=", 1)[0]
-        if flag in secret:
-            errors.append(f"_extra_flags sets the password flag {flag!r} -- secrets "
-                          "must NEVER be stored in presets")
+        glued = next((f for f in attached if tok.startswith(f) and tok != f), None)
+        if flag in secret or glued:
+            errors.append(f"_extra_flags sets the password flag {flag if flag in secret else glued!r} "
+                          "-- secrets must NEVER be stored in presets")
             return
 
 
