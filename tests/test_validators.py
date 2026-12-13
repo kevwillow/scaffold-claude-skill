@@ -423,6 +423,14 @@ class PresetValidatorTests(unittest.TestCase):
         sch = schema([arg(name="N", flag="--n", type="multi_enum", choices=["a"])])
         self.assertTrue(has(perrs({"--n": ["a", 1]}, sch)[0], "--n"))
 
+    def test_elevated_true_warns(self):
+        # Scaffold asks before a preset turns elevation on; generated presets
+        # shouldn't request it unless the user did.
+        _, w = perrs({"_elevated": True, "--uppercase": True}, GREET)
+        self.assertTrue(has(w, "_elevated"))
+        _, w = perrs({"_elevated": False, "--uppercase": True}, GREET)
+        self.assertFalse(has(w, "_elevated"))
+
     def test_password_in_extra_flags(self):
         e = perrs({"_extra_flags": "--token abc123"}, DEPS)[0]
         self.assertTrue(has(e, "_extra_flags"))

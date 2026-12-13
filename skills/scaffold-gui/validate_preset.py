@@ -135,6 +135,11 @@ def validate_meta(preset, schema, strict, errors, warnings):
         errors.append(f"_tool {tool!r} does not match the schema's tool field "
                       f"{schema.get('tool')!r}")
 
+    if preset.get("_elevated") is True:
+        warnings.append("_elevated is true: the preset turns on elevated runs (Scaffold "
+                        "asks before keeping it on). Set it only if the user asked for an "
+                        "elevated run")
+
     if "_extra_flags" in preset and strict:
         warnings.append("_extra_flags is set; PRESET_PROMPT.txt says to omit it unless "
                         "the user asked for flags the schema doesn't have")
