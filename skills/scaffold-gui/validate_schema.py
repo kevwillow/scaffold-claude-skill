@@ -78,8 +78,47 @@ TOP_LEVEL_KEYS = {
 SHELL_METACHAR = frozenset("|;&$`(){}<>!~\x00#\\'\"")
 TOOL_NAME_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_.() -]{0,63}$")
 # scaffold.py _pattern_is_redos_prone: Scaffold refuses these validation regexes.
-REDOS_NESTED_QUANT_RE = re.compile(r"\([^)]*[+*?}]\)+(?:[+*]|\{\d*,)")
-REDOS_ALT_QUANT_RE = re.compile(r"\([^|)]+\|[^)]+\)+(?:[+*]|\{\d*,\})")
+REDOS_NESTED_QUANT_RE = re.compile(r"\((?:[^()]|\([^()]*\))*[+*?}]\)+(?:[+*]|\{\d*,)")
+REDOS_ALT_QUANT_RE = re.compile(
+    r"\([^|)]+\|[^)]+\)+(?:[+*]|\{\d*,(?:[2-9]\d|\d{3,})?\}|\{(?:[2-9]\d|\d{3,})\})")
+REGEX_SPECIAL_START = frozenset(".^$*+?{}[]\\|()")
+PROBE_STRINGS = tuple(
+    [chr(c) for c in range(32, 127)]
+    + [chr(a) + chr(b) for a in range(32, 127) for b in range(32, 127)]
+)
+
+
+def alternation_overlaps(group):
+    """scaffold.py _alternation_overlaps: a repeated alternation is only
+    flagged when two branches can start the same way (a|a), (a|aa),
+    ([a-z]|a). Disjoint branches like ([a-z]|-) match one way."""
+    inner = group.split(")", 1)[0].lstrip("(")
+    if inner.startswith("?:"):
+        inner = inner[2:]
+    firsts = []
+    for branch in inner.split("|"):
+        try:
+            rx = re.compile(branch)
+        except re.error:
+            return True
+        if branch and branch[0] not in REGEX_SPECIAL_START and branch[1:2] not in ("?", "*", "{"):
+            starts = {branch[0]}
+        else:
+            starts = {t[0] for t in PROBE_STRINGS if rx.fullmatch(t)}
+        if not starts:
+            return True
+        firsts.append(starts)
+    return any(firsts[i] & firsts[j]
+               for i in range(len(firsts)) for j in range(i + 1, len(firsts)))
+
+
+def redos_prone(pattern):
+    """scaffold.py _pattern_is_redos_prone."""
+    if REDOS_NESTED_QUANT_RE.search(pattern):
+        return True
+    return any(alternation_overlaps(m.group(0)) for m in REDOS_ALT_QUANT_RE.finditer(pattern))
+
+
 # Qt spin boxes are 32-bit; scaffold.py rejects integer bounds past these.
 INT_MIN_SAFE, INT_MAX_SAFE = -2147483647, 2147483646
 
@@ -325,7 +364,7 @@ def validate_arguments(args, scope, strict, errors, warnings, global_args=None):
             except re.error as exc:
                 errors.append(f"{p}: 'validation' is not a valid regex: {exc}")
             else:
-                if REDOS_NESTED_QUANT_RE.search(rx) or REDOS_ALT_QUANT_RE.search(rx):
+                if redos_prone(rx):
                     errors.append(f"{p}: 'validation' regex has a nested or alternated "
                                   "quantifier, which Scaffold rejects (catastrophic "
                                   "backtracking risk)")
@@ -386,7 +425,8 @@ def validate_arguments(args, scope, strict, errors, warnings, global_args=None):
 def _check_binary(binary, errors):
     if not isinstance(binary, str) or not binary.strip():
         return  # reported as a missing/empty top-level string
-    bad = sorted(set(binary) & (SHELL_METACHAR - {"\\"}))
+    # scaffold.py also refuses % and ^ in a binary (cmd.exe expands/eats them)
+    bad = sorted(set(binary) & ((SHELL_METACHAR | {"%", "^"}) - {"\\"}))
     if bad:
         errors.append(f"'binary' contains shell metacharacters: {' '.join(bad)}")
     if any(c.isspace() for c in binary):
