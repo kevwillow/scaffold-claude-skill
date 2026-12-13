@@ -437,6 +437,18 @@ class PresetValidatorTests(unittest.TestCase):
         e = perrs({"_extra_flags": "-t=abc123"}, DEPS)[0]
         self.assertTrue(has(e, "_extra_flags"))
 
+    def test_password_glued_to_flag_in_extra_flags(self):
+        # A one-letter short flag takes its value glued on: -tabc123
+        e = perrs({"_extra_flags": "-tabc123"}, DEPS)[0]
+        self.assertTrue(has(e, "_extra_flags"))
+        e = perrs({"_extra_flags": "--verbose -tabc123"}, DEPS)[0]
+        self.assertTrue(has(e, "_extra_flags"))
+        # ...and so does any flag with separator "none"
+        sch = schema([arg(name="P", flag="--pass", type="password", separator="none")])
+        self.assertTrue(has(perrs({"_extra_flags": "--passhunter2"}, sch)[0], "_extra_flags"))
+        # A different long flag that only shares a prefix is not a password
+        self.assertFalse(has(perrs({"_extra_flags": "--token-file x"}, DEPS)[0], "_extra_flags"))
+
     def test_missing_format_is_strict_only(self):
         p = {"_tool": "greet", "_schema_hash": "00000000", "_subcommand": None,
              "_description": "d", "--uppercase": True}
