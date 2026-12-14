@@ -170,6 +170,9 @@ def load_json(path):
     except json.JSONDecodeError as exc:
         # Catches trailing commas, comments, and markdown fences.
         raise ValueError(f"not valid JSON: {exc}") from exc
+    except RecursionError as exc:
+        # json raises this, not JSONDecodeError, on very deep nesting.
+        raise ValueError("JSON is nested too deeply to read") from exc
     return data, dups
 
 
