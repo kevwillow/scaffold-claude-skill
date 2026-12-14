@@ -29,7 +29,7 @@ Out of scope: the CLI tool a schema describes, and what Scaffold does when you r
 
 ## How the code is checked
 
-Every pull request and push to `main` runs the validator test suite on the oldest and newest supported Python, CodeQL analysis of the Python code and the workflow files, and an OpenSSF Scorecard run on `main`. Every action is pinned to a full commit SHA, and Dependabot keeps those pins current. A weekly job checks the mirrored files still match Scaffold.
+Every pull request and push to `main` runs the validator test suite on the oldest and newest supported Python, CodeQL analysis of the Python code and the workflow files, and an OpenSSF Scorecard run on `main`. Every action is pinned to a full commit SHA, and Dependabot keeps those pins current. A weekly job checks the mirrored files still match Scaffold. Both validators have Atheris fuzz targets (`tests/fuzz/`) that ClusterFuzzLite runs on any pull request touching them and weekly.
 
 ## Not covered yet
 
@@ -37,5 +37,4 @@ Gaps the OpenSSF Scorecard still reports, and where each one stands:
 
 - **Branch protection and code review**: repository settings the maintainer turns on; as a one-person project, PRs have no second approver.
 - **Signed releases**: there are no releases yet; the skill ships from `main`. If tagged releases start, they'll carry signed provenance.
-- **Fuzzing**: none yet. The validators parse untrusted JSON and regexes, so an Atheris harness for them is on the list.
 - **OpenSSF Best Practices badge**: not applied for yet.
