@@ -297,6 +297,19 @@ class FileTests(unittest.TestCase):
         self.assertEqual(code, 1)
         self.assertIn("RESULT: INVALID", out)
 
+    def test_deeply_nested_json_is_invalid_not_a_crash(self):
+        # json.loads raises RecursionError, not JSONDecodeError, on deep
+        # nesting (about 1,000 levels on 3.11, about 20,000 on 3.14). It used
+        # to escape load_json and crash both validators with a traceback.
+        p = self.write("s.json", None, raw=b"[" * 100_000 + b"]" * 100_000)
+        code, out, _ = run_main(vs, ["validate_schema.py", p])
+        self.assertEqual(code, 1)
+        self.assertIn("RESULT: INVALID", out)
+        s = self.write("g.json", GREET)
+        code, out, _ = run_main(vp, ["validate_preset.py", p, "--schema", s])
+        self.assertEqual(code, 1)
+        self.assertIn("RESULT: INVALID", out)
+
     def test_nan_is_rejected(self):
         # NaN slips past min <= max (every NaN comparison is False)
         raw = json.dumps(GREET).replace('"min": 1', '"min": NaN')
