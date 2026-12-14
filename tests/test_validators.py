@@ -9,7 +9,6 @@ passes these validators loads in Scaffold the way the user expects.
 """
 
 import contextlib
-import copy
 import io
 import json
 import os
