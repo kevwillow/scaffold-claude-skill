@@ -14,7 +14,6 @@ Exit 0 when everything matches, 1 otherwise. Standard library only.
 import contextlib
 import io
 import json
-import os
 import sys
 from pathlib import Path
 

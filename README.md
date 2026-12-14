@@ -215,6 +215,14 @@ The validators have a standard-library test suite:
 python3 -m unittest discover -s tests     # Windows: py -3 -m unittest discover -s tests
 ```
 
+## Contributing
+
+Bug reports and pull requests are welcome. Report bugs and ask for features in
+[GitHub issues](https://github.com/kevwillow/scaffold-claude-skill/issues).
+[CONTRIBUTING.md](CONTRIBUTING.md) covers how to propose a change, the rules the
+code follows and the test requirement. Security problems go through
+[SECURITY.md](SECURITY.md), not a public issue.
+
 ## License
 
 This distribution is licensed under the **MIT License** — see [`LICENSE`](LICENSE).
